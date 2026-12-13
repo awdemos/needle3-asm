@@ -5,3 +5,4 @@ data/
 build/
 *.f32
 checkpoints/
+.venv/
