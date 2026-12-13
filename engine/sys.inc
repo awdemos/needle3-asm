@@ -3,6 +3,7 @@
     .equ SYS_openat, 56
     .equ SYS_write,  64
     .equ SYS_close,  57
+    .equ SYS_fstat,  80
     .equ SYS_mmap,   222
     .equ SYS_exit,   93
 
@@ -36,6 +37,19 @@ map_file:
     mov     x20, x0                    // fd
     cmp     x20, #0
     b.lt    .Lmf_err
+    // Reject files smaller than the requested mapping: lazy reads past EOF
+    // on a file-backed mapping fault with SIGBUS, so check st_size first.
+    sub     sp, sp, #64
+    mov     x0, x20                    // fd
+    mov     x1, sp                     // struct stat *
+    movz    x8, #SYS_fstat
+    svc     #0
+    cmp     x0, #0
+    b.lt    .Lmf_szerr
+    ldr     x9, [sp, #48]              // st_size (aarch64 struct stat offset 48)
+    cmp     x9, x19
+    b.lt    .Lmf_szerr
+    add     sp, sp, #64
     mov     x0, xzr
     mov     x1, x19                    // length
     movz    x2, #1                     // PROT_READ
@@ -57,6 +71,16 @@ map_file:
     adrp    x1, msg_mapfail
     add     x1, x1, :lo12:msg_mapfail
     movz    x2, #57
+    movz    x8, #SYS_write
+    svc     #0
+    movz    x0, #2
+    movz    x8, #SYS_exit
+    svc     #0
+.Lmf_szerr:
+    movz    x0, #2                     // stderr
+    adrp    x1, msg_sizefail
+    add     x1, x1, :lo12:msg_sizefail
+    movz    x2, #44
     movz    x8, #SYS_write
     svc     #0
     movz    x0, #2
@@ -102,4 +126,5 @@ write_file:
 
     .section .rodata
 msg_mapfail: .asciz "needle: cannot open weight file (run from needle3-asm/)\n"
+msg_sizefail: .asciz "needle: file smaller than requested mapping\n"
     .section .text

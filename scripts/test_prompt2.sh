@@ -3,7 +3,14 @@
 # golden, exercising the runtime plen/path args and the EOS early-stop.
 set -e
 cd "$(dirname "$0")/.."
-PY=${PY:-/home/andrewh/.venvs/whistle/bin/python}
+# Same interpreter resolution as verify.sh: $PY if set, else project-local .venv.
+if [ -z "${PY:-}" ]; then
+    if [ ! -x .venv/bin/python ]; then
+        python3 -m venv .venv
+        .venv/bin/python -m pip install --quiet numpy
+    fi
+    PY=.venv/bin/python
+fi
 
 $PY reference/make_prompt2.py
 PLEN=$($PY -c "import numpy as np; print(len(np.fromfile('data/prompt2_ids.f32', np.float32)))")

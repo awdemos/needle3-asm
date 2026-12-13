@@ -5,10 +5,18 @@
 # JAX oracle (reference/oracle.npz).
 #
 # Prereqs: data/*.f32 exported (reference/export_n0c.py, export_n3b.py,
-# export_n4.py, export_n5.py) and the whistle venv python.
+# export_n4.py, export_n5.py) and a python3 with numpy. By default a
+# project-local .venv is created on demand; set PY to use your own
+# interpreter instead.
 set -e
 cd "$(dirname "$0")"
-PY=${PY:-/home/andrewh/.venvs/whistle/bin/python}
+if [ -z "${PY:-}" ]; then
+    if [ ! -x .venv/bin/python ]; then
+        python3 -m venv .venv
+        .venv/bin/python -m pip install --quiet numpy
+    fi
+    PY=.venv/bin/python
+fi
 mkdir -p build
 
 make -f engine/Makefile test_zcrms test_attn test_mlp needle

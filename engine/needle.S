@@ -168,6 +168,13 @@ needle_start:
     ldr     x0, [sp, #24]
     bl      atoi
     mov     x10, x0
+    // Validate argv[2]: 0 < plen <= TMAX. atoi cannot return a negative
+    // (it does not parse a sign), but garbage yields 0, and an oversized
+    // plen would underflow the ngen clamp below and map the prompt file
+    // past its end, faulting with SIGBUS on first read. Reject both.
+    cbz     x10, .Lplen_bad
+    cmp     x10, #TMAX
+    b.hi    .Lplen_bad
 .Lplen:
     adrp    x9, gt
     add     x9, x9, :lo12:gt
@@ -400,6 +407,23 @@ needle_start:
     b       exit
     .else
     mov     x0, xzr
+    movz    x8, #SYS_exit
+    svc     #0
+    .endif
+
+.Lplen_bad:
+    .ifndef BAREMETAL
+    movz    x0, #2                          // stderr
+    adrp    x1, msg_plenbad
+    add     x1, x1, :lo12:msg_plenbad
+    movz    x2, #47
+    movz    x8, #SYS_write
+    svc     #0
+    .endif
+    mov     x0, #1
+    .ifdef BAREMETAL
+    b       exit
+    .else
     movz    x8, #SYS_exit
     svc     #0
     .endif
@@ -4003,6 +4027,7 @@ path_o_cu:      .asciz "data/eng_cu.f32"
 path_o_cout:    .asciz "data/eng_cout.f32"
 path_o_declog:  .asciz "data/dec_logits.f32"
 msg_dot:        .asciz ".\n"
+msg_plenbad:    .asciz "needle: prompt length must be 1..256 (argv[2])\n"
 msg_d:          .asciz "D\n"
 msg_s:          .asciz "s\n"
 msg_e:          .asciz "e\n"
