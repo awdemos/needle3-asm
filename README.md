@@ -1,48 +1,86 @@
-# needle3-asm — from-scratch AArch64 engine for Cactus Needle 3
+# needle3-asm: from-scratch AArch64 engine for Cactus Needle 3
 
-A from-scratch AArch64 (NEON) inference engine for **Cactus Compute
+A hand-written AArch64 (NEON) inference engine for **Cactus Compute
 [Needle 3](https://huggingface.co/Cactus-Compute/needle3)**, a 121M-parameter
-on-device tool-calling model. The whole model — embedding, engram n-gram
-memory, 20 mhc hyper-connection layers (GQA attention + Hadamard/Kronecker
-MLP), confidence head, tied-embedding logits, greedy decode — runs in a
-single no-libc AArch64 binary (`build/needle`): no BLAS, no libc, no Python
-at inference time, just `as` + `ld`. It also boots bare-metal under QEMU.
+on-device tool-calling model. The whole model runs in a single no-libc
+(no C standard library, raw Linux syscalls only) AArch64 binary built with
+`as` and `ld`, and the same code also builds as a bare-metal ELF that boots
+under QEMU. Output is checked token-for-token against a JAX reference.
 
-## Status: full engine VERIFIED vs oracle
+## What it does
 
-`./verify.sh` rebuilds everything and checks every stage against the golden
-references:
+The engine implements the full model in assembly: token embedding, engram
+n-gram memory (the model's learned per-position key-value memory), 20 mhc
+hyper-connection layers (grouped-query attention, or GQA, plus a
+Hadamard/Kronecker MLP), the confidence head, tied-embedding logits, and
+greedy decoding. There is no BLAS, no libc, and no Python at inference time.
+For the model spec and the meaning of each term, see
+[ARCHITECTURE.md](ARCHITECTURE.md), which is transcribed from the `needle`
+package's JAX `architecture.py`.
 
-- ZCRMSNorm / GQA attention / Hadamard MLP kernel harnesses — PASS
-- all 20 layer stream states, final logits — rel ~1e-6 vs the fp32 numpy
-  reference (which itself reproduces the JAX bf16 oracle's argmax + tokens)
-- confidence head scalar — rel ~2e-6
-- greedy decode of 32 tokens — **exact match** with the JAX oracle
-  (`<tool_call>[{"name":"get_weather","arguments":{"city":"Paris"}}]</tool_call>`)
+## Status: verified against the reference
+
+`./verify.sh` rebuilds everything and checks each stage against golden
+values:
+
+- ZCRMSNorm (zero-centered RMSNorm), GQA attention, and Hadamard MLP kernel
+  harnesses pass.
+- All 20 layer stream states and the final logits match the fp32 numpy
+  reference to about 1e-6 relative error.
+- The confidence head scalar matches to about 2e-6 relative error.
+- Greedy decoding of 32 tokens matches the JAX oracle exactly, including the
+  tool-call output
+  `` `[{"name":"get_weather","arguments":{"city":"Paris"}}] ``.
+
+The fp32 numpy reference is itself a separate implementation; it agrees with
+the JAX bf16 (bfloat16) oracle on argmax choices and generated tokens.
+
+## Prerequisites
+
+- An AArch64 assembler and linker (`as`, `ld`), either native on aarch64 or
+  from a cross toolchain. The Linux build produces a binary that only runs on
+  aarch64.
+- GNU make.
+- Python 3 with the reference dependencies (`jax[cpu]`, flax, optax,
+  sentencepiece, safetensors) for the golden exports and `verify.sh`.
+- Optionally `qemu-system-aarch64` for the bare-metal stage.
 
 ## Layout
 
-- **[ARCHITECTURE.md](ARCHITECTURE.md)** — the model spec, from the `needle`
-  package's JAX `architecture.py` (the authoritative reference for this model).
-- `engine/needle.S` — the full engine (forward + confidence + greedy decode).
-- `engine/kernels.inc` — shared NEON fp32 kernels: matmul, conv taps, per-head
-  ZCRMSNorm, RoPE, GQA attention core, softmax, vectorized exp (Cody-Waite +
-  degree-5 poly), sigmoid/silu gates, Kronecker MLP stages.
-- `engine/sys.inc` — no-libc Linux syscall helpers (openat/mmap/write/exit).
-- `engine/test_zcrms.S`, `test_attn.S`, `test_mlp.S` — per-kernel harnesses.
-- `reference/` — oracle capture (`capture_oracle.py`), golden exporters
-  (`export_n0c/n3b/n4/n5.py`), and `numpy_ref.py`, the validated fp32
-  full-forward reference used for per-stage goldens.
-- `compare.py` — fp32 comparator (abs < 1e-3 or rel-to-scale < 1e-5).
+- **[ARCHITECTURE.md](ARCHITECTURE.md)**: the model spec, from the `needle`
+  package's JAX `architecture.py`.
+- `engine/needle.S`: the full engine (forward pass, confidence head, greedy
+  decode).
+- `engine/kernels.inc`: shared NEON fp32 kernels: matmul, conv taps,
+  per-head ZCRMSNorm, RoPE (rotary position embedding), GQA attention core,
+  softmax, vectorized exp (Cody-Waite argument reduction plus a degree-5
+  polynomial), sigmoid/silu gates, Kronecker MLP stages.
+- `engine/sys.inc`: no-libc Linux syscall helpers (openat/mmap/write/exit).
+- `engine/test_zcrms.S`, `engine/test_attn.S`, `engine/test_mlp.S`:
+  per-kernel harnesses.
+- `reference/`: oracle capture (`capture_oracle.py`), golden exporters
+  (`export_n0c.py`, `export_n3b.py`, `export_n4.py`, `export_n5.py`), and
+  `numpy_ref.py`, the validated fp32 full-forward reference used for
+  per-stage goldens.
+- `compare.py`: fp32 comparator (absolute error < 1e-3, or relative to
+  scale < 1e-5).
 
-## Running
+`build/`, `data/`, and `checkpoints/` are produced by the build and scripts
+and are not checked into the repository.
+
+## One-time setup
+
+Fetch the weights with `scripts/get_weights.sh`; they land at
+`checkpoints/needle3.safetensors` (fp16, unquantized; the engine computes in
+fp32).
+
+Then export the goldens and weights. Set `PY` to a Python that has the
+reference dependencies; if `PY` is unset the scripts fall back to
+`~/.venvs/whistle/bin/python`, which you will not have unless you create it.
 
 ```sh
-# one-off: weights + python deps (jax[cpu], flax, sentencepiece, safetensors)
-scripts/get_weights.sh
-export PY=/path/to/python   # with the deps above; default: whistle venv
+export PY=/path/to/python
 
-# export goldens + weights (one-off)
 cd reference
 $PY capture_oracle.py     # JAX oracle -> oracle.npz
 $PY export_n0c.py         # embedding + zcrms goldens
@@ -50,25 +88,43 @@ $PY export_n3b.py         # attention goldens
 $PY export_n4.py          # hadamard goldens
 $PY export_n5.py          # all engine weights + traces
 cd ..
+```
 
-./verify.sh          # build + verify everything
+## Build and verify
+
+```sh
+./verify.sh          # build + verify every stage
+```
+
+The Linux binary is written to `build/needle`.
+
+## Running inference
+
+```sh
 ./build/needle 0     # forward on the golden prompt: dumps logits/intermediates
 ./build/needle N     # greedy-decode N tokens -> data/gen_ids.i32
 
-# arbitrary prompts (pre-tokenized fp32 ids, BOS-prefixed):
+# arbitrary prompts, pre-tokenized fp32 ids, BOS-prefixed:
 ./build/needle N <plen> <prompt_ids.f32>
-# generation stops early at EOS (id 1); the EOS token is included in the output
+```
+
+Positional arguments map to `argv[1] = N` (tokens to generate),
+`argv[2] = plen` (prompt length), `argv[3] = prompt_ids.f32` (path). With no
+prompt path the engine reads `data/trace_prompt_ids.f32`. Generation stops
+early at EOS (id 1) and the EOS token is included in the output.
+
+```sh
 ./scripts/test_prompt2.sh   # end-to-end test on a second prompt (Tokyo)
 ```
 
-Weights come from `checkpoints/needle3.safetensors` (fp16, unquantized;
-the engine computes in fp32) — fetch with `scripts/get_weights.sh`. Decode uses a KV-cached single-position path
-(`decode_step`) with per-layer K/V caches and per-site engram caches —
-~50 ms/token at T≈100 on this host.
+Decoding uses a KV-cached single-position path (`decode_step`) with per-layer
+K/V caches and per-site engram caches. One measurement on the author's own
+machine gave roughly 50 ms per token at a context of about 100 positions;
+treat that as a single unrepresentative data point, not a benchmark.
 
 ## Bare-metal (QEMU)
 
-The same engine builds as a bare-metal ELF (`build/needle.elf`) with
+The same engine builds as a bare-metal ELF (`build/needle.elf`) using
 semihosting file I/O (`engine/sys_bare.inc`, `engine/boot_bare.S`,
 `engine/needle.ld`):
 
@@ -77,40 +133,37 @@ make -f engine/Makefile needle-bare
 make -f engine/Makefile run-bare     # qemu-system-aarch64 -M virt -cpu cortex-a57 ...
 ```
 
-It boots on `-M virt`, loads the fp32 weights via ARM semihosting, decodes 32
-tokens, writes `data/gen_ids.i32` back to the host, and exits — **verified
-32/32 tokens identical to the JAX oracle, ~90 s under TCG**. `-cpu
-cortex-a57` (or any 64-bit CPU) is **required** — the virt machine's default
-CPU is 32-bit and the ELF loader will reject the image. `verify.sh` runs this
-stage automatically when qemu-system-aarch64 is installed.
+It boots on `-M virt`, loads the fp32 weights through ARM semihosting, decodes
+32 tokens, writes `data/gen_ids.i32` back to the host, and exits. All 32
+tokens matched the JAX oracle, in about 90 s under QEMU's TCG software
+emulation on the author's machine.
 
-Bare-metal gotchas encoded in the boot stub: CPACR_EL1.FPEN must be set
-(qemu boots with FP trapped), and all engine code must live in `.text` —
-an include that leaves the assembler in `.rodata` will misalign functions
-and the linker silently truncates misaligned `bl` targets.
+`-cpu cortex-a57` (or any 64-bit CPU) is required: the virt machine's default
+CPU is 32-bit and the ELF loader rejects the image. `verify.sh` runs this
+stage automatically when `qemu-system-aarch64` is installed.
+
+Two gotchas are encoded in the boot stub. CPACR_EL1.FPEN must be set, because
+QEMU boots with floating point trapped. And all engine code must live in
+`.text`: an include that leaves the assembler in `.rodata` misaligns
+functions, and the linker silently truncates misaligned `bl` targets.
 
 ## Limitations
 
-- Prompts are read as pre-tokenized fp32 ids (default
-  `data/trace_prompt_ids.f32`, or pass a path + length as argv[3]/argv[2]);
-  there is no tokenizer in the asm (sentencepiece runs in the reference venv).
-- Context is capped at TMAX=256 positions (RoPE tables + KV caches); the
-  prompt is 99 tokens, so ~157 tokens of generation.
-- Compute is fp32 throughout (the reference model is bf16; fp32 matches it
-  to ~1e-6 relative, well within argmax tolerance).
+- Prompts are read as pre-tokenized fp32 ids. There is no tokenizer in the
+  assembly; sentencepiece runs in the reference Python environment.
+- Context is capped at TMAX=256 positions (RoPE tables plus KV caches). The
+  golden prompt is 99 tokens, leaving about 157 tokens of generation.
+- Compute is fp32 throughout, while the reference model is bf16. fp32 matches
+  it to about 1e-6 relative, well within argmax tolerance.
 
 ## Reference runtime
 
-The JAX reference runs on CPU (jax[cpu], flax, optax, sentencepiece,
-safetensors):
-`needle run --checkpoint checkpoints/needle3.safetensors
---query "..." --tools reference/sample_tools.json --temperature 0`.
-
-verify.sh uses `PY` (default `~/.venvs/whistle/bin/python`) for the reference
-python; override with `PY=/path/to/python ./verify.sh`.
+The JAX reference comes from the `needle` package and runs on CPU with the
+safetensors checkpoint at `checkpoints/needle3.safetensors`. See the model
+card for its command-line interface.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Needle 3 weights are downloaded separately and
+MIT, see [LICENSE](LICENSE). Needle 3 weights are downloaded separately and
 are subject to their own license (see the
 [model card](https://huggingface.co/Cactus-Compute/needle3)).
