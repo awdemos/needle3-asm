@@ -1,5 +1,7 @@
 # needle3-asm: from-scratch AArch64 engine for Cactus Needle 3
 
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/awdemos)
+
 A hand-written AArch64 (NEON) inference engine for **Cactus Compute
 [Needle 3](https://huggingface.co/Cactus-Compute/needle3)**, a 121M-parameter
 on-device tool-calling model. The whole model runs in a single no-libc
